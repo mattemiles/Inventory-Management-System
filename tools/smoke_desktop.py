@@ -8,13 +8,16 @@ import tempfile
 
 def main():
     executable = Path(sys.argv[1]).resolve()
+    extra = sys.argv[2:]
+    if any(arg != '--software-rendering' for arg in extra):
+        raise ValueError('Unsupported desktop-check option')
     command = [sys.executable, str(executable)] if executable.suffix == '.py' else [str(executable)]
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='cmt-desktop-check-') as folder:
         try:
-            result = subprocess.run(command + ['--desktop-check', '--data-dir', str(Path(folder)/'data'),
+            result = subprocess.run(command + extra + ['--desktop-check', '--data-dir', str(Path(folder)/'data'),
                 '--smoke-port', str(port)], timeout=180)
             report_path = Path(folder)/'DESKTOP_CHECK.json'
             report = json.loads(report_path.read_text()) if report_path.exists() else {}

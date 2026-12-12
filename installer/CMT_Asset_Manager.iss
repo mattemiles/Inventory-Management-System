@@ -1,14 +1,14 @@
 #define AppName "CMT Asset Manager"
-#define AppVersion "1.1.2"
+#define AppVersion "1.1.6"
 #define AppExe "CMTAssetManager.exe"
 
 [Setup]
 AppId={{87D0CCAC-9B66-4FC4-ADDA-77924749D04D}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=Cyber Matt Technologies
+AppPublisher=Cyber Matt Technologies LLC
 AppPublisherURL=https://cybermatt.tech
-VersionInfoVersion=1.1.2.0
+VersionInfoVersion=1.1.6.0
 DefaultDirName={localappdata}\Programs\CMT Asset Manager
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\output
-OutputBaseFilename=CMT_Asset_Manager_Setup_1.1.2
+OutputBaseFilename=CMT_Asset_Manager_Setup_1.1.6
 SetupIconFile=..\assets\cmt.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2
@@ -27,6 +27,9 @@ AppMutex=Local\CMTAssetManagerDesktop
 CloseApplications=no
 RestartApplications=no
 SetupLogging=yes
+SignTool=CMTArtifactSigning
+SignedUninstaller=yes
+SignedUninstallerDir=..\build\signed-uninstaller
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: checkedonce

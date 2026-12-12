@@ -1,7 +1,7 @@
 QT / PYSIDE DESKTOP COMPONENTS
 
 CMT Asset Manager uses the shared Qt and PySide6 desktop libraries, version
-6.11.2, without modifications to those libraries. They are loaded dynamically
+6.12.1, without modifications to those libraries. They are loaded dynamically
 from the installation's _internal directory, rather than statically linked
 into the application. The application's Python desktop source is provided in
 the accompanying CMT source/build ZIP.
@@ -16,11 +16,11 @@ Corresponding source for the unmodified library versions is available from
 the original Qt project, including its submodule sources:
 
   PySide6 / Shiboken6:
-  https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.11.2
+  https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.12.1
 
-  Qt 6.11.2 sources, including Qt Base and Qt WebEngine:
-  https://code.qt.io/cgit/qt/qt5.git/?h=v6.11.2
-  https://download.qt.io/official_releases/qt/6.11/6.11.2/single/
+  Qt 6.12.1 sources, including Qt Base and Qt WebEngine:
+  https://code.qt.io/cgit/qt/qt5.git/?h=v6.12.1
+  https://download.qt.io/official_releases/qt/6.12/6.12.1/single/
 
   Qt licensing and third-party attributions:
   https://doc.qt.io/qt-6/licensing.html

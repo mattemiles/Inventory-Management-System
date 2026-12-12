@@ -39,7 +39,7 @@ class PreviewCache:
     def render(path):
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)
-            with Image.open(path) as source:
+            with Image.open(path, formats=['JPEG','PNG','GIF','WEBP']) as source:
                 if source.width * source.height > 80_000_000:
                     raise ValueError('Image exceeds the preview processing limit')
                 # Decode camera JPEGs at reduced resolution before resizing.

@@ -1,4 +1,4 @@
-CMT ASSET MANAGER 1.1.2
+CMT ASSET MANAGER 1.1.3
 Cyber Matt Technologies | https://cybermatt.tech
 
 GETTING STARTED
@@ -73,10 +73,29 @@ validation and safety snapshot apply. Retain the original backup ZIP.
 
 FORGOTTEN ADMINISTRATOR PASSWORD
 First ask another administrator to reset it. If none is available, stop the
-program and use Start menu / CMT Asset Manager / Recover administrator password.
-Enter an existing administrator username and a new password twice. This is
-local recovery for someone who already controls the Windows profile/files.
-It does not create new administrators and it records a recovery event.
+program and use Start menu / CMT Asset Manager / Recover administrator password,
+or use Forgot password? at sign-in. Both require an existing active administrator
+username, the secret recovery code saved earlier, and a new password. Username
+alone cannot reset an account. Successful recovery consumes the code and signs
+out existing sessions. It does not create or reactivate an administrator.
+
+Existing administrators upgrading from 1.1.4: sign in, open Workspace / My
+account / Generate or replace recovery code, and confirm your current password.
+Save the code outside this PC, preferably in a password manager. It is shown
+only once. First-run setup shows a code automatically for the first admin.
+Other administrators generate their own codes after signing in. Replacing a
+code, changing a password, disabling/demoting or deleting the account invalidates
+its code. Recovery hashes are excluded from portable backups and cleared during
+restore; after restoring, sign in with the backup password and generate a new
+code. If a restore is staged, restart to complete it before attempting recovery.
+If both password and code are lost, another authenticated administrator must
+reset the password. There is no username-only or email backdoor.
+
+The app's roles protect operations through the application. A person who can
+modify the Windows profile's database files can bypass application checks using
+other programs, including an older CMT binary. Do not share that Windows login
+with people who must not control its inventory. This is local shared-inventory
+software, not a multi-tenant service or encryption-at-rest system.
 
 TROUBLESHOOTING
 Port 8766 in use: stop the earlier CMT application or conflicting program.
@@ -90,3 +109,10 @@ THIRD-PARTY SOFTWARE
 Python, Qt/PySide and dependency notices are included under _internal\third_party in
 the installation folder. The publisher's build inventory is included there.
 The installer is built with Inno Setup: https://jrsoftware.org
+
+GRAPHICS COMPATIBILITY
+If sign-in completes but the screen appears stuck until you minimize/restore
+the window, choose View / Graphics compatibility mode, then close and reopen
+the application. This uses the bundled engine's software renderer. The setting
+is saved for this Windows profile. Untick it and restart to use normal graphics
+again. No password, inventory, theme or photo settings are changed by this mode.

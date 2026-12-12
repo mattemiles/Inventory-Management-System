@@ -61,7 +61,7 @@ def start_server(port=PORT):
     from app import app
     import uvicorn
     return uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port,
-        loop='asyncio', http='h11', ws='none', access_log=False,
+        loop='asyncio', http='h11', ws='none', proxy_headers=False, access_log=False,
         log_config=None, log_level='warning'))
 
 def configure_logging():
@@ -141,12 +141,19 @@ def main():
         shell.SetCurrentProcessExplicitAppUserModelID('CyberMattTechnologies.CMTAssetManager')
     parser = argparse.ArgumentParser()
     parser.add_argument('--recover-admin', action='store_true')
+    parser.add_argument('--software-rendering', action='store_true', help='Use compatibility graphics for this launch')
     parser.add_argument('--smoke-server', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--desktop-check', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--data-dir', help=argparse.SUPPRESS)
     parser.add_argument('--smoke-port', type=int, default=PORT, help=argparse.SUPPRESS)
     args = parser.parse_args()
     checking = args.smoke_server or args.desktop_check
+    if not args.smoke_server:
+        from PySide6.QtCore import QSettings
+        from rendering import configure_rendering
+        software = args.software_rendering or (not checking and
+            QSettings('Cyber Matt Technologies', 'CMT Asset Manager').value('graphics/software', False, type=bool))
+        configure_rendering(software)
     if args.data_dir:
         if not checking:
             parser.error('--data-dir is only available for build validation')

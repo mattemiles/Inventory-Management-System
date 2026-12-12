@@ -20,7 +20,7 @@ if not exist ".build-venv\Scripts\python.exe" (
 ".build-venv\Scripts\python.exe" tools\build_windows.py
 if errorlevel 1 goto failed
 echo.
-echo Build complete. See the output folder for your Setup EXE and SHA256 file.
+echo Signed build complete. See the output folder for your Setup EXE and SHA256 file.
 echo Complete WINDOWS_CHECKLIST.txt before publishing the installer.
 pause
 exit /b 0

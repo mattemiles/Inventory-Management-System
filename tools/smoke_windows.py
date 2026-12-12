@@ -39,8 +39,9 @@ def main():
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar))
         csrf = ''
         password = secrets.token_urlsafe(24)
+        setup_token = secrets.token_urlsafe(32)
         def request(path, body=None, method='GET', content_type='application/json', expected=200):
-            headers = {'Content-Type': content_type, 'X-CSRF-Token': csrf}
+            headers = {'Content-Type': content_type, 'X-CSRF-Token': csrf, 'X-CMT-Setup-Token': setup_token}
             if body is not None and isinstance(body, dict):
                 body = json.dumps(body).encode()
             req = urllib.request.Request(url + path, data=body, method=method, headers=headers)
@@ -58,6 +59,7 @@ def main():
             nonlocal process
             env = os.environ.copy()
             env.pop('CMT_DATA_DIR', None)
+            env['CMT_SETUP_TOKEN'] = setup_token
             process = subprocess.Popen(command + ['--smoke-server', '--data-dir', str(data), '--smoke-port', str(port)],
                                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 60
@@ -95,7 +97,7 @@ def main():
             obj('/api/setup', {'username': 'buildadmin', 'name': 'Build validation', 'password': password}, 'POST')
             login()
             assert obj('/api/settings')['data_directory'] == str(data.resolve())
-            assert obj('/api/settings')['version'] == '1.1.2'
+            assert obj('/api/settings')['version'] == '1.1.6'
             a = obj('/api/assets', {'tag': 'BUILD-001', 'description': 'Disposable validation equipment', 'assigned_to': 'Build user'}, 'POST')
             png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9x8AAAAASUVORK5CYII=')
             pdf = b'%PDF-1.4\n%%EOF'

@@ -16,7 +16,8 @@ DATA.mkdir(parents=True, exist_ok=True)
 FILES = DATA / 'files'; FILES.mkdir(exist_ok=True)
 DB = DATA / 'inventory.sqlite3'
 LOCK = threading.RLock()
-VERSION = '1.1.2'
+SETUP_TOKEN = os.environ.get('CMT_SETUP_TOKEN') or secrets.token_urlsafe(32)
+VERSION = '1.1.6'
 IDLE = 1800; ABSOLUTE = 43200; MAX_FILE = 15 * 1024 * 1024
 STATUSES = ['Available', 'Checked out', 'Leased', 'In repair', 'Broken', 'Lost / Missing', 'Sold', 'Donated', 'Disposed']
 FIELDS = ['tag','description','purchase_date','cost','vendor','brand','model','serial','site','location','category','department','assigned_to','status','due_date','warranty_end','notes']
@@ -27,6 +28,7 @@ def connection():
     c = sqlite3.connect(DB, timeout=20)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
+    c.execute('PRAGMA trusted_schema=OFF')
     try:
         yield c
         c.commit()
@@ -43,10 +45,57 @@ def password_hash(password):
     salt = secrets.token_hex(16)
     return salt + ':' + hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
 def password_ok(password, encoded):
+    if not isinstance(password,str) or len(password)>256: return False
     try:
         salt, expected = encoded.split(':')
         return hmac.compare_digest(hashlib.scrypt(str(password).encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex(), expected)
     except (ValueError, TypeError): return False
+
+
+def throttle(c, key, limit=5):
+    row=c.execute('SELECT * FROM attempts WHERE username=?',(key,)).fetchone()
+    if row and row['count']>=limit and row['until']>time.time():
+        fail(429,'Too many attempts. Wait 5 minutes before trying again.')
+
+def failed_attempt(c, key):
+    t=time.time()
+    c.execute('DELETE FROM attempts WHERE until<?',(t,))
+    row=c.execute('SELECT count FROM attempts WHERE username=?',(key,)).fetchone()
+    c.execute('INSERT OR REPLACE INTO attempts VALUES(?,?,?)',(key,(row[0] if row else 0)+1,t+300))
+    c.commit()  # Failed authentication must survive the HTTPException rollback.
+
+def reauthenticate(c, u, password):
+    key='reauth:'+str(u['user_id'])
+    throttle(c,key)
+    row=c.execute('SELECT password FROM users WHERE id=?',(u['user_id'],)).fetchone()
+    if not password_ok(password,row['password']):
+        failed_attempt(c,key); fail(400,'Current password is incorrect.')
+    c.execute('DELETE FROM attempts WHERE username=?',(key,))
+
+def issue_recovery(c, user_id):
+    code=secrets.token_urlsafe(32)
+    c.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('recovery:'+str(user_id),digest(code)))
+    return code
+
+def reset_with_recovery(name, code, password):
+    name=str(name).strip().lower()[:100]
+    code=str(code).strip()
+    if len(code)>100: fail(400,'Invalid recovery credentials.')
+    if not isinstance(password,str) or not 12<=len(password)<=256: fail(400,'Use a password between 12 and 256 characters.')
+    if (DATA/'pending-restore.zip').exists(): fail(409,'Restart to complete the staged restore before recovering an account.')
+    with LOCK,connection() as c:
+        throttle(c,'#recovery-global',20); throttle(c,'recovery:'+name)
+        u=c.execute("SELECT * FROM users WHERE username=? AND role='admin' AND active=1",(name,)).fetchone()
+        key='recovery:'+str(u['id']) if u else 'recovery:missing'
+        saved=c.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
+        if not saved or not hmac.compare_digest(digest(code),saved[0]):
+            failed_attempt(c,'#recovery-global'); failed_attempt(c,'recovery:'+name)
+            fail(400,'Invalid recovery credentials.')
+        c.execute('DELETE FROM meta WHERE key=?',(key,))
+        c.execute('UPDATE users SET password=? WHERE id=?',(password_hash(password),u['id']))
+        c.execute('DELETE FROM sessions WHERE user_id=?',(u['id'],))
+        c.execute('DELETE FROM attempts WHERE username IN (?,?)',(name,'recovery:'+name))
+        event(c,{'username':'[recovery code]'},'Recovered administrator',u['username'])
 
 def initialize():
     with connection() as c:
@@ -148,6 +197,9 @@ async def local_only(request:Request,call_next):
         try:
             if length and int(length)>220*1024*1024: return JSONResponse({'detail':'Upload too large.'},413)
         except ValueError: return JSONResponse({'detail':'Invalid request.'},400)
+    if request.method=='POST' and (request.url.path in ['/api/import','/api/restore'] or request.url.path.endswith('/attachments')):
+        try: authorized(request,write=True,admin=request.url.path=='/api/restore')
+        except HTTPException as e: return JSONResponse({'detail':e.detail},e.status_code)
     response=await call_next(request)
     response.headers.update({'X-CMT-Application':'cmt-asset-manager','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
     return response
@@ -157,19 +209,23 @@ def state():
     with connection() as c: return {'setup':c.execute('SELECT COUNT(*) FROM users').fetchone()[0]==0,'version':VERSION}
 
 @app.post('/api/setup')
-def setup(b:dict):
+def setup(request:Request,b:dict):
+    if not hmac.compare_digest(request.headers.get('x-cmt-setup-token',''),SETUP_TOKEN): fail(403,'Create the first administrator from the desktop application.')
     with LOCK,connection() as c:
         if c.execute('SELECT COUNT(*) FROM users').fetchone()[0]: fail(409,'Administrator account already exists.')
         name=str(b.get('name','')).strip()[:100]
         if not name: fail(400,'Your name is required.')
         c.execute('INSERT INTO users(username,name,password,role,created) VALUES(?,?,?,?,?)',(username(b.get('username','')),name,password_hash(b.get('password','')),'admin',now()))
-    return {'ok':True}
+        uid=c.execute('SELECT id FROM users WHERE username=?',(username(b.get('username','')),)).fetchone()[0]
+        code=issue_recovery(c,uid)
+    return {'ok':True,'recovery_code':code}
 
 @app.post('/api/login')
 def login(b:dict):
     name=str(b.get('username','')).strip()[:100].lower(); pw=str(b.get('password',''))
     if len(pw)>256: fail(400,'Invalid credentials.')
     with LOCK,connection() as c:
+        throttle(c,'#login-global',50)
         attempt=c.execute('SELECT * FROM attempts WHERE username=?',(name,)).fetchone()
         if attempt and attempt['count']>=5 and attempt['until']>time.time(): fail(429,'Too many attempts. Wait 5 minutes before trying again.')
         u=c.execute('SELECT * FROM users WHERE username=?',(name,)).fetchone()
@@ -177,9 +233,8 @@ def login(b:dict):
         encoded=u['password'] if u else '00'*16+':'+'00'*64
         valid=password_ok(pw,encoded)
         if not u or not u['active'] or not valid:
-            count=(attempt['count'] if attempt and attempt['until']>time.time() else 0)+1
-            c.execute('INSERT OR REPLACE INTO attempts VALUES(?,?,?)',(name,count,time.time()+300))
-            c.commit(); fail(401,'Incorrect username or password.')
+            failed_attempt(c,'#login-global'); failed_attempt(c,name)
+            fail(401,'Incorrect username or password.')
         c.execute('DELETE FROM attempts WHERE username=?',(name,))
         token=secrets.token_urlsafe(32); csrf=secrets.token_urlsafe(32); t=time.time()
         c.execute('DELETE FROM sessions WHERE last_seen<? OR created<?',(t-IDLE,t-ABSOLUTE))
@@ -205,10 +260,24 @@ def logout(request:Request):
 def change_password(request:Request,b:dict):
     u=authorized(request)
     with LOCK,connection() as c:
-        row=c.execute('SELECT * FROM users WHERE id=?',(u['user_id'],)).fetchone()
-        if not password_ok(b.get('current',''),row['password']): fail(400,'Current password is incorrect.')
+        reauthenticate(c,u,b.get('current',''))
+        c.execute('DELETE FROM meta WHERE key=?',('recovery:'+str(u['user_id']),))
         c.execute('UPDATE users SET password=? WHERE id=?',(password_hash(b.get('password','')),u['user_id']))
         c.execute('DELETE FROM sessions WHERE user_id=?',(u['user_id'],)); event(c,u,'Changed password')
+    return {'ok':True}
+
+@app.post('/api/recovery-code')
+def create_recovery_code(request:Request,b:dict):
+    u=authorized(request,admin=True)
+    with LOCK,connection() as c:
+        reauthenticate(c,u,b.get('password',''))
+        code=issue_recovery(c,u['user_id'])
+        event(c,u,'Generated recovery code')
+    return {'code':code}
+
+@app.post('/api/recover-admin')
+def recover_administrator(b:dict):
+    reset_with_recovery(b.get('username',''),b.get('code',''),b.get('password',''))
     return {'ok':True}
 
 @app.get('/api/users')
@@ -238,6 +307,8 @@ def update_user(user_id:int,request:Request,b:dict):
             if c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]<=1: fail(400,'Keep at least one active administrator.')
         if user_id==u['user_id'] and (not active or role!='admin'): fail(400,'Use another administrator to change your own access.')
         pw=password_hash(b['password']) if b.get('password') else old['password']
+        if b.get('password') or role!='admin' or not active:
+            c.execute('DELETE FROM meta WHERE key=?',('recovery:'+str(user_id),))
         c.execute('UPDATE users SET name=?,role=?,active=?,password=? WHERE id=?',(name,role,int(active),pw,user_id))
         c.execute('DELETE FROM sessions WHERE user_id=?',(user_id,)); event(c,u,'Updated user',old['username'])
     return {'ok':True}
@@ -255,6 +326,7 @@ def delete_user(user_id:int,request:Request,b:dict):
         c.execute('DELETE FROM sessions WHERE user_id=?',(user_id,))
         c.execute('DELETE FROM attempts WHERE username=?',(target['username'].lower(),))
         c.execute('DELETE FROM meta WHERE key=?',('appearance:'+str(user_id),))
+        c.execute('DELETE FROM meta WHERE key=?',('recovery:'+str(user_id),))
         c.execute('DELETE FROM users WHERE id=?',(user_id,))
         event(c,u,'Deleted user',f"{target['username']} ({target['name']}); role: {target['role']}")
     return {'ok':True}
@@ -351,10 +423,16 @@ def upload(asset_id:int,request:Request,file:UploadFile=File(...),kind:str=Form(
         except Exception: path.unlink(missing_ok=True); raise
     return {'ok':True}
 
+def attachment_access(c, attachment_id, user):
+    row=c.execute('SELECT a.*,s.deleted FROM attachments a JOIN assets s ON s.id=a.asset_id WHERE a.id=?',(attachment_id,)).fetchone()
+    if not row or (row['deleted'] and user['role']!='admin'): fail(404,'Attachment not found.')
+    if not re.fullmatch(r'[a-f0-9]{48}\.(png|jpg|jpeg|gif|webp|pdf|txt|csv|docx|xlsx)',row['stored']): fail(404,'Attachment not found.')
+    return row
+
 @app.get('/api/attachments/{attachment_id}')
 def download(attachment_id:int,request:Request):
-    authorized(request)
-    with connection() as c: r=c.execute('SELECT * FROM attachments WHERE id=?',(attachment_id,)).fetchone()
+    u=authorized(request)
+    with connection() as c: r=attachment_access(c,attachment_id,u)
     if not r or not (FILES/r['stored']).is_file(): fail(404,'Attachment not found.')
     images={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp'}
     if r['kind']=='photo': return FileResponse(FILES/r['stored'],media_type=images.get(Path(r['stored']).suffix,'application/octet-stream'))
@@ -364,9 +442,9 @@ def download(attachment_id:int,request:Request):
 
 @app.get('/api/attachments/{attachment_id}/preview')
 def photo_preview(attachment_id:int,request:Request):
-    authorized(request)
+    u=authorized(request)
     with connection() as c:
-        row=c.execute('SELECT * FROM attachments WHERE id=?',(attachment_id,)).fetchone()
+        row=attachment_access(c,attachment_id,u)
     if not row or row['kind']!='photo': fail(404,'Photo not found.')
     path=FILES/row['stored']
     if not path.is_file(): fail(404,'Photo not found.')
@@ -382,7 +460,7 @@ def photo_preview(attachment_id:int,request:Request):
 def delete_attachment(attachment_id:int,request:Request):
     u=authorized(request,write=True)
     with LOCK,connection() as c:
-        r=c.execute('SELECT * FROM attachments WHERE id=?',(attachment_id,)).fetchone()
+        r=attachment_access(c,attachment_id,u)
         if r:
             c.execute('DELETE FROM attachments WHERE id=?',(attachment_id,)); event(c,u,'Removed attachment',r['filename'],r['asset_id'])
             # Preserve unreferenced bytes until backup/maintenance; avoids half-applied deletion.
@@ -460,6 +538,7 @@ def backup(request:Request):
         with closing(sqlite3.connect(target)) as c, c:
             c.execute('DELETE FROM sessions')
             c.execute('DELETE FROM attempts')
+            c.execute("DELETE FROM meta WHERE key LIKE 'recovery:%'")
         out=io.BytesIO()
         with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
             z.write(target,'inventory.sqlite3')
@@ -474,8 +553,7 @@ def backup(request:Request):
 @app.post('/api/restore')
 def stage_restore(request:Request,password:str=Form(...),file:UploadFile=File(...)):
     u=authorized(request,admin=True)
-    with connection() as c: row=c.execute('SELECT password FROM users WHERE id=?',(u['user_id'],)).fetchone()
-    if not password_ok(password,row['password']): fail(400,'Administrator password is incorrect.')
+    with LOCK,connection() as c: reauthenticate(c,u,password)
     from recovery import validate_backup
     with LOCK:
         p=DATA/'restore-upload.tmp'
@@ -526,4 +604,41 @@ def save_preferences(request:Request,b:dict):
 
 @app.get('/')
 def index(): return FileResponse(ROOT/'static'/'index.html')
+class BodyLimitMiddleware:
+    def __init__(self, app): self.app=app
+    async def __call__(self, scope, receive, send):
+        if scope['type']!='http': return await self.app(scope,receive,send)
+        path=scope.get('path','')
+        limit=(201*1024*1024 if path=='/api/restore' else 6*1024*1024 if path=='/api/import' else 16*1024*1024 if path.endswith('/attachments') else 1024*1024)
+        total=0
+        exceeded=False
+        sent_limit_body=False
+        async def bounded_receive():
+            nonlocal total,exceeded
+            message=await receive()
+            total+=len(message.get('body',b''))
+            if total>limit:
+                exceeded=True
+                raise HTTPException(413,'Request body too large.')
+            return message
+        headers=dict(scope.get('headers',[]))
+        try:
+            if int(headers.get(b'content-length',b'0'))>limit:
+                return await JSONResponse({'detail':'Request body too large.'},413)(scope,receive,send)
+        except ValueError:
+            return await JSONResponse({'detail':'Invalid request size.'},400)(scope,receive,send)
+        async def bounded_send(message):
+            nonlocal sent_limit_body
+            if exceeded:
+                body=b'{"detail":"Request body too large."}'
+                if message['type']=='http.response.start':
+                    message={**message,'status':413,'headers':[(k,v) for k,v in message['headers'] if k.lower()!=b'content-length']+[(b'content-length',str(len(body)).encode())]}
+                elif message['type']=='http.response.body':
+                    if sent_limit_body: return
+                    sent_limit_body=True
+                    message={'type':'http.response.body','body':body,'more_body':False}
+            await send(message)
+        await self.app(scope,bounded_receive,bounded_send)
+
+app.add_middleware(BodyLimitMiddleware)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')

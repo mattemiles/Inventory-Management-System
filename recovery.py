@@ -20,6 +20,8 @@ def validate_backup(path, destination=None):
             db=root/'inventory.sqlite3'
             # Commit/rollback first, then close before copying or deleting files.
             with closing(sqlite3.connect(db)) as c, c:
+                c.execute('PRAGMA trusted_schema=OFF')
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone(): raise ValueError('Backup must not contain triggers or views.')
                 if c.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Database integrity check failed.')
                 if c.execute('PRAGMA foreign_key_check').fetchall(): raise ValueError('Broken database relationships.')
                 if c.execute("SELECT value FROM meta WHERE key='schema'").fetchone()!=('1',): raise ValueError('Unsupported database schema.')
@@ -34,6 +36,7 @@ def validate_backup(path, destination=None):
                 for body, in c.execute('SELECT body FROM assets'):
                     if not isinstance(json.loads(body),dict): raise ValueError('Invalid asset record.')
                 c.execute('DELETE FROM sessions'); c.execute('DELETE FROM attempts')
+                c.execute("DELETE FROM meta WHERE key LIKE 'recovery:%'")
             if destination:
                 dest=Path(destination); dest.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(db,dest/'inventory.sqlite3')

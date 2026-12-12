@@ -1,6 +1,7 @@
 """Dedicated desktop window with a shared, authenticated document profile."""
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import secrets
@@ -11,15 +12,15 @@ import shiboken6
 from PySide6.QtCore import QCoreApplication, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (QApplication, QFileDialog, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget)
+    QMainWindow, QMenu, QMessageBox, QProgressBar, QStackedLayout, QVBoxLayout, QWidget)
 from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
-    QWebEngineSettings, QWebEngineUrlRequestInterceptor)
+    QWebEngineSettings, QWebEngineUrlRequestInterceptor, QWebEngineScript)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from desktop_policy import allowed_url
 from paths import RESOURCE_ROOT, data_directory
 
-VERSION = '1.1.2'
+VERSION = '1.1.6'
 
 class LocalRequests(QWebEngineUrlRequestInterceptor):
     def __init__(self, port, parent):
@@ -59,6 +60,8 @@ class InventoryWindow(QMainWindow):
         self.setMinimumSize(960, 640)
         self.preferences = QSettings('Cyber Matt Technologies', 'CMT Asset Manager')
         self.last_native_theme = None
+        self.last_saved_native_theme = None
+        self.last_screen = None
         self.native_theme({'dark': self.preferences.value('native/dark', False, type=bool),
                            'accent': self.preferences.value('native/accent', '#007f78'),
                            'ink': self.preferences.value('native/ink', '#ffffff'), 'persist': False})
@@ -76,8 +79,11 @@ class InventoryWindow(QMainWindow):
         self.interceptor = LocalRequests(port, self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
         self.profile.downloadRequested.connect(self.download)
-        self.stack = QStackedWidget(self)
-        self.setCentralWidget(self.stack)
+        content = QWidget(self)
+        self.stack = QStackedLayout(content)
+        # Initialize WebEngine's surface in the visible window beneath a cover.
+        self.stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        self.setCentralWidget(content)
         splash = QWidget()
         dark = self.preferences.value('native/dark', False, type=bool)
         splash.setStyleSheet('background:#101820;color:#edf3f7;' if dark else 'background:#f4f7f9;color:#152b3a;')
@@ -104,9 +110,12 @@ class InventoryWindow(QMainWindow):
         footer.setStyleSheet('color:#647987;font-size:10px;margin-top:18px')
         layout.addWidget(footer)
         layout.addStretch()
-        self.stack.addWidget(splash)
+        self.splash = splash
+        self.startup_progress = progress
         self.view = self.make_view(self)
         self.stack.addWidget(self.view)
+        self.stack.addWidget(splash)
+        self.stack.setCurrentWidget(splash)
         file_menu = self.menuBar().addMenu('&File')
         file_menu.addAction('Open data folder', lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_directory()))))
         file_menu.addAction('&Print…', lambda: self.print_view(self.view), QKeySequence('Ctrl+P'))
@@ -119,6 +128,12 @@ class InventoryWindow(QMainWindow):
         view_menu.addAction('Reset zoom', lambda: self.view.setZoomFactor(1), QKeySequence('Ctrl+0'))
         view_menu.addSeparator()
         view_menu.addAction('Full screen', lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen(), QKeySequence('F11'))
+        view_menu.addSeparator()
+        self.graphics_action = QAction('Graphics compatibility mode', self)
+        self.graphics_action.setCheckable(True)
+        self.graphics_action.setChecked(self.preferences.value('graphics/software', False, type=bool))
+        self.graphics_action.triggered.connect(self.save_graphics_mode)
+        view_menu.addAction(self.graphics_action)
         help_menu = self.menuBar().addMenu('&Help')
         help_menu.addAction('About CMT Asset Manager', self.about)
         help_menu.addAction('Third-party notices', lambda: QDesktopServices.openUrl(
@@ -133,7 +148,24 @@ class InventoryWindow(QMainWindow):
           if(typeof appearance==='undefined')return '';
           return JSON.stringify({dark:appearance.mode==='dark'||(appearance.mode==='system'&&matchMedia('(prefers-color-scheme:dark)').matches),
           accent:appearance.accent,ink:getComputedStyle(document.documentElement).getPropertyValue('--accent-ink').trim(),
-          persist:!document.querySelector('dialog[open]')});})()""", self.native_theme)
+          persist:!document.querySelector('dialog[open]'),
+          screen:document.querySelector('.app-shell')?'workspace':document.querySelector('#login-form')?'login':'loading'});})()""", self.native_theme)
+
+    def save_graphics_mode(self, enabled):
+        self.preferences.setValue('graphics/software', enabled)
+        self.preferences.sync()
+        QMessageBox.information(self, 'Graphics mode saved',
+            'Close and reopen CMT Asset Manager to apply this graphics setting.')
+
+    def request_view_update(self):
+        if self.forced_close:
+            return
+        # Request paints without reloading, resizing or hiding the workspace.
+        self.view.updateGeometry()
+        self.view.update()
+        for child in self.view.findChildren(QWidget):
+            child.update()
+        self.update()
 
     def native_theme(self, value):
         try:
@@ -152,22 +184,49 @@ class InventoryWindow(QMainWindow):
                     (QPalette.ColorRole.ButtonText, '#edf3f7' if dark else '#172b3b'),
                     (QPalette.ColorRole.Highlight, accent), (QPalette.ColorRole.HighlightedText, ink)]:
                     palette.setColor(role, QColor(color))
-                QApplication.instance().setPalette(palette)
+                if not hasattr(self, 'view'):
+                    # Set the initial palette before WebEngine starts. Global
+                    # palette resets from a JS callback can invalidate its
+                    # rendering surface on some graphics configurations.
+                    QApplication.instance().setPalette(palette)
+                else:
+                    surface = '#19242e' if dark else '#ffffff'
+                    text = '#edf3f7' if dark else '#172b3b'
+                    style = (f'QMenuBar,QMenu,QStatusBar{{background:{surface};color:{text};}}'
+                        f'QMenuBar::item:selected,QMenu::item:selected{{background:{accent};color:{ink};}}')
+                    self.menuBar().setStyleSheet(style)
+                    self.statusBar().setStyleSheet(style)
+                    for menu in self.menuBar().findChildren(QMenu):
+                        menu.setStyleSheet(style)
                 self.last_native_theme = key
-            if theme.get('persist') and not self.check:
+            if theme.get('persist') and not self.check and key != self.last_saved_native_theme:
                 self.preferences.setValue('native/dark', dark)
                 self.preferences.setValue('native/accent', accent)
                 self.preferences.setValue('native/ink', ink)
+                self.last_saved_native_theme = key
+            screen = theme.get('screen')
+            if screen in ('login', 'workspace') and screen != self.last_screen:
+                self.last_screen = screen
+                QTimer.singleShot(0, self.request_view_update)
+                QTimer.singleShot(120, self.request_view_update)
         except (ValueError, KeyError, TypeError):
             return
 
     def make_view(self, parent):
         view = QWebEngineView(parent)
         page = LocalPage(self.profile, view, self.port)
+        bootstrap = QWebEngineScript()
+        bootstrap.setName('CMT initial setup authorization')
+        bootstrap.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        bootstrap.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        bootstrap.setRunsOnSubFrames(False)
+        bootstrap.setSourceCode("if(location.origin === " + json.dumps(f'http://127.0.0.1:{self.port}') + "){window.CmtSetupToken=" + json.dumps(os.environ.get('CMT_SETUP_TOKEN','')) + ";}")
+        page.scripts().insert(bootstrap)
         view.setPage(page)
         page.setBackgroundColor(QColor('#f4f7f9'))
         settings = page.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, False)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -278,21 +337,14 @@ def recover_admin(parent=None):
         return
     if password != confirm:
         raise ValueError('Passwords do not match. No changes made.')
-    from recovery import apply_pending
-    apply_pending(data_directory())
+    code, ok = QInputDialog.getText(parent, 'Recover administrator', 'Saved recovery code:', QLineEdit.EchoMode.Password)
+    if not ok: return
     import app
-    encoded = app.password_hash(password)
-    with app.connection() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username=? AND role='admin'", (name.strip(),)).fetchone()
-        if not user:
-            raise ValueError('Administrator not found. No account was created.')
-        conn.execute('UPDATE users SET password=?,active=1 WHERE id=?', (encoded, user['id']))
-        conn.execute('DELETE FROM sessions WHERE user_id=?', (user['id'],))
-        conn.execute('DELETE FROM attempts WHERE username=?', (name.strip().lower(),))
-        app.event(conn, {'username': '[local recovery]'}, 'Recovered administrator', user['username'])
+    app.reset_with_recovery(name, code, password)
     QMessageBox.information(parent, 'CMT Asset Manager', 'Password reset. Start CMT Asset Manager and sign in.')
 
 def run_desktop(server_factory, port, logs, check=False):
+    os.environ['CMT_SETUP_TOKEN'] = secrets.token_urlsafe(32)
     application = QApplication.instance() or QApplication([])
     application.setApplicationName('CMT Asset Manager')
     application.setOrganizationName('Cyber Matt Technologies')
@@ -337,6 +389,9 @@ def run_desktop(server_factory, port, logs, check=False):
             return
         server = state['server']
         if server and server.started and not state['loading']:
+            if check and not window.view.isVisible():
+                fail('The embedded view was hidden while its rendering surface initialized.')
+                return
             state['loading'] = True
             window.view.load(QUrl(f'http://127.0.0.1:{port}'))
         if state['loading'] and not state['rendered']:
@@ -345,6 +400,9 @@ def run_desktop(server_factory, port, logs, check=False):
         if result and not state['rendered']:
             state['rendered'] = True
             window.stack.setCurrentWidget(window.view)
+            window.splash.hide()
+            window.startup_progress.setRange(0, 1)
+            QTimer.singleShot(0, window.request_view_update)
             if check:
                 from desktop_check import DesktopCheck
                 state['checker'] = DesktopCheck(window, lambda ok: finish_check(ok))

@@ -47,7 +47,7 @@ class InventoryTests(unittest.TestCase):
             c.execute("DELETE FROM meta WHERE key LIKE 'appearance:%'")
         for p in app.FILES.iterdir(): p.unlink()
         (app.DATA/'pending-restore.zip').unlink(missing_ok=True)
-        self.client=TestClient(app.app,base_url='http://127.0.0.1:8765')
+        self.client=TestClient(app.app,base_url='http://127.0.0.1:8765',headers={'X-CMT-Setup-Token':app.SETUP_TOKEN})
         self.assertEqual(self.client.post('/api/setup',json={'username':'matt','name':'Matthew Miles','password':'A secure password 123'}).status_code,200)
         self.login()
     def login(self,client=None,name='matt',password='A secure password 123'):

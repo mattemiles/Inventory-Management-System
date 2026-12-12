@@ -6,6 +6,8 @@ import logging
 from pathlib import Path
 import time
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication
 from paths import data_directory
 
 def sample_pdf():
@@ -37,6 +39,8 @@ class DesktopCheck:
         self.pdf_focused = False
 
     def start(self):
+        self.initial_palette = [QApplication.palette().color(role).name() for role in
+            (QPalette.ColorRole.Window, QPalette.ColorRole.Text, QPalette.ColorRole.Highlight)]
         pdf = base64.b64encode(sample_pdf()).decode()
         from PIL import Image
         photo = io.BytesIO()
@@ -47,10 +51,41 @@ class DesktopCheck:
         window.__desktopCheck = {status:'running'};
         (async()=>{
           const wait=async fn=>{for(let i=0;i<120;i++){if(fn())return;await new Promise(r=>setTimeout(r,100))}throw Error('Desktop UI wait timed out')};
+          let calls={};const originalFetch=window.fetch;
+          window.fetch=async(url,...args)=>{calls[url]=(calls[url]||0)+1;return originalFetch(url,...args)};
+          const verifyLoads=()=>{for(const path of ['/api/assets','/api/lists','/api/preferences'])if(calls[path]!==1)throw Error('Duplicate or missing sign-in load: '+path+' '+calls[path])};
           const password='Disposable build password 123';
           for(const [id,value] of Object.entries({name:'Desktop check',username:'desktopcheck',password,confirm:password})){document.getElementById(id).value=value}
           document.getElementById('login-form').requestSubmit();
+          if(!document.querySelector('#login-form button').disabled)throw Error('Sign-in did not enter busy state');
           await wait(()=>document.querySelector('.app-shell'));
+          await wait(()=>document.querySelector('dialog[open]'));
+          if(!document.querySelector('#modal-body').textContent.includes('shown once'))throw Error('First-run recovery code was not shown');
+          document.querySelector('#modal-submit').click();
+          await wait(()=>!document.querySelector('dialog[open]'));
+          account();
+          document.querySelector('[data-action="recovery-code"]').click();
+          document.getElementById('recovery-password').value=password;
+          document.getElementById('modal-form').requestSubmit();
+          await wait(()=>document.getElementById('modal-title').textContent==='Save your recovery code');
+          await new Promise(r=>setTimeout(r,400));
+          if(!/^[A-Za-z0-9_-]{43}$/.test(document.querySelector('.recovery-code-value')?.textContent||''))throw Error('Generated recovery code was missing or erased');
+          document.querySelector('#modal-submit').click();
+          await wait(()=>!document.querySelector('dialog[open]'));
+          const stateVersion=(await api('/state')).version;
+          if(document.querySelector('.workspace-bar .version')?.textContent!=='Version '+stateVersion)throw Error('Header version differs from application version');
+          verifyLoads();
+          await new Promise(r=>setTimeout(r,900));
+          document.querySelector('[data-action="logout"]').click();
+          await wait(()=>document.querySelector('#login-form'));
+          document.getElementById('username').value='desktopcheck';
+          document.getElementById('password').value='Incorrect password';
+          document.getElementById('login-form').requestSubmit();
+          await wait(()=>document.getElementById('login-error')?.textContent&& !document.querySelector('#login-form button').disabled);
+          if(document.querySelector('#login-form button').textContent!=='Sign in')throw Error('Sign-in feedback did not reset after a failed password');
+          document.getElementById('password').value=password;calls={};
+          document.getElementById('login-form').requestSubmit();
+          await wait(()=>document.querySelector('.app-shell'));verifyLoads();
           appearanceDialog();
           document.querySelector('#modal-body [data-mode="dark"]').click();
           document.querySelector('#modal-body [data-accent="#245eea"]').click();
@@ -104,6 +139,12 @@ class DesktopCheck:
             if result.get('status') == 'failed':
                 self.finish(False, result.get('error', 'JavaScript failed'))
             elif result.get('status') == 'done':
+                palette = [QApplication.palette().color(role).name() for role in
+                    (QPalette.ColorRole.Window, QPalette.ColorRole.Text, QPalette.ColorRole.Highlight)]
+                if palette != self.initial_palette:
+                    raise AssertionError('Signing in or changing a theme reset the global rendering palette')
+                if self.window.isMinimized() or not self.window.view.isVisible():
+                    raise AssertionError('The workspace required a hidden/minimized window to load')
                 folder = data_directory().parent / 'checked-downloads'
                 files = list(folder.glob('*')) if folder.exists() else []
                 if not {'.zip', '.xlsx', '.csv'}.issubset({p.suffix for p in files}) or self.window.downloads:
@@ -140,4 +181,4 @@ class DesktopCheck:
 
     def original_photo_loaded(self, width):
         if width == 4000:
-            self.finish(True, 'Embedded login/theme, repeated thumbnail selection, full-resolution photo, PDF window and exports passed')
+            self.finish(True, 'First setup/sign-in, failed-password retry, second sign-in, stable native palette, thumbnails, originals, PDF and exports passed')

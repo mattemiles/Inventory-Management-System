@@ -7,9 +7,13 @@ from pathlib import Path
 import platform
 import shutil
 import struct
+import sqlite3
+import ssl
 import subprocess
 import sys
 import zipfile
+
+from sign_windows import inno_command, preflight, sign, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,34 +75,53 @@ def main():
             or sys.version_info[:2] != (3, 12)):
         raise RuntimeError('Build with 64-bit Python 3.12 on Windows.')
     compiler = find_compiler()
+    preflight()
     # Avoid an old installer being mistaken for a successful new build.
     output = ROOT / 'output'
     output.mkdir(exist_ok=True)
-    setup = output / 'CMT_Asset_Manager_Setup_1.1.2.exe'
+    setup = output / 'CMT_Asset_Manager_Setup_1.1.6.exe'
     setup.unlink(missing_ok=True)
     for filename in ('SHA256SUMS.txt', 'BUILD_INFO.json'):
         (output / filename).unlink(missing_ok=True)
+    run(sys.executable, '-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel')
     run(sys.executable, '-m', 'pip', 'install', '-r', 'requirements-dev.txt', 'pyinstaller==6.22.3')
+    run(sys.executable, 'tools/audit_dependencies.py')
     run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-q')
     collect_notices()
     run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', 'CMTAssetManager.spec')
     run(sys.executable, 'tools/smoke_windows.py', ROOT / 'dist/CMTAssetManager/CMTAssetManager.exe')
     run(sys.executable, 'tools/smoke_desktop.py', ROOT / 'dist/CMTAssetManager/CMTAssetManager.exe')
-    run(compiler, ROOT / 'installer/CMT_Asset_Manager.iss')
+    run(sys.executable, 'tools/smoke_desktop.py', ROOT / 'dist/CMTAssetManager/CMTAssetManager.exe', '--software-rendering')
+    application = ROOT / 'dist/CMTAssetManager/CMTAssetManager.exe'
+    sign(application)
+    (ROOT / 'build/signed-uninstaller').mkdir(parents=True, exist_ok=True)
+    run(compiler, inno_command(sys.executable, ROOT / 'tools/sign_windows.py'),
+        ROOT / 'installer/CMT_Asset_Manager.iss')
     if not setup.is_file():
         raise RuntimeError('The compiler did not produce the expected setup file.')
+    verify(setup)
     digest = hashlib.sha256(setup.read_bytes()).hexdigest()
     (output / 'SHA256SUMS.txt').write_text(digest + '  ' + setup.name + '\n', encoding='ascii')
     (output / 'BUILD_INFO.json').write_text(json.dumps({
-        'version': '1.1.2', 'python': sys.version, 'platform': platform.platform(),
+        'version': '1.1.6', 'python': sys.version, 'platform': platform.platform(),
         'pyinstaller': metadata.version('pyinstaller'), 'installer_sha256': digest,
         'automated_checks': 'passed', 'native_manual_checklist': 'required before publication',
+        'native_runtime_inventory': {'sqlite': sqlite3.sqlite_version, 'openssl': ssl.OPENSSL_VERSION,
+                                     'pyside6': metadata.version('PySide6'), 'pillow': metadata.version('Pillow')},
+        'dependency_audit': 'OSV checked installed Python distributions; see DEPENDENCY_AUDIT.json',
+        'code_signing': {'publisher': 'Cyber Matt Technologies LLC',
+                         'application_verified': True, 'installer_verified': True,
+                         'timestamp_required': True, 'inno_signing_required': True},
         'compiler': str(compiler)}, indent=2), encoding='utf-8')
-    source_zip = output / 'CMT_Asset_Manager_1.1.2_Source.zip'
-    excluded = {'build','dist','output','third_party','__pycache__','.build-venv','data'}
+    source_zip = output / 'CMT_Asset_Manager_1.1.6_Source.zip'
+    excluded = {'build','dist','output','third_party','__pycache__','.build-venv','.venv','venv','.git','data','CMT-Signing'}
     with zipfile.ZipFile(source_zip, 'w', zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(ROOT.rglob('*')):
-            if path.is_file() and not any(part in excluded for part in path.relative_to(ROOT).parts):
+            if (path.is_file() and path.name not in {'metadata.json','.env'}
+                    and not path.name.startswith('.env.')
+                    and '.sqlite3' not in path.name.lower()
+                    and path.suffix.lower() not in {'.zip','.db','.pfx','.p12','.pem','.key'}
+                    and not any(part in excluded for part in path.relative_to(ROOT).parts)):
                 archive.write(path, Path('CMT_Asset_Manager') / path.relative_to(ROOT))
     print('\nCreated:', setup)
     print('Source and notices:', source_zip)
@@ -107,5 +130,7 @@ if __name__ == '__main__':
     try:
         main()
     except Exception as error:
+        for filename in ('CMT_Asset_Manager_Setup_1.1.6.exe', 'SHA256SUMS.txt', 'BUILD_INFO.json', 'CMT_Asset_Manager_1.1.6_Source.zip'):
+            (ROOT / 'output' / filename).unlink(missing_ok=True)
         print('\nBUILD FAILED:', error, file=sys.stderr)
         sys.exit(1)

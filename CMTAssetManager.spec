@@ -9,7 +9,7 @@ for name in ('fastapi', 'uvicorn', 'python-multipart', 'opentelemetry-api', 'PyS
     datas += copy_metadata(name, recursive=True)
 a = Analysis([str(root / 'launcher.py')], pathex=[str(root)],
              binaries=[], datas=datas,
-             hiddenimports=collect_submodules('uvicorn') + ['app', 'recovery', 'paths', 'desktop', 'desktop_check', 'desktop_policy'],
+             hiddenimports=collect_submodules('uvicorn') + ['app', 'recovery', 'paths', 'desktop', 'desktop_check', 'desktop_policy', 'rendering'],
              hookspath=[], hooksconfig={}, runtime_hooks=[],
              excludes=['pytest', 'unittest', 'httpx', 'tkinter', 'PyQt5', 'PyQt6', 'PySide2'], noarchive=False)
 pyz = PYZ(a.pure)

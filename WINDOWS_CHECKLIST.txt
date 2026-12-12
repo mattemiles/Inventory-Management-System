@@ -1,4 +1,4 @@
-PUBLISHER ACCEPTANCE CHECK — CMT ASSET MANAGER 1.1.2
+PUBLISHER ACCEPTANCE CHECK — CMT ASSET MANAGER 1.1.6
 
 Automated source checks are performed during the build. The bundled EXE is
 also checked with disposable data before the installer is compiled.
@@ -28,3 +28,37 @@ The following native Windows checks must be completed on the actual build.
 Only distribute after these checks pass. Keep a note of the Windows versions,
 installer SHA256 and any issues observed. The Linux preparation environment
 does not establish native Windows installation or GUI behavior.
+
+VERSION 1.1.3 FIRST SIGN-IN CHECK
+[ ] On fresh setup, create credentials and see the dashboard without minimizing.
+[ ] Close/reopen, enter existing credentials and see it without minimizing.
+[ ] Incorrect password shows an error; the button is re-enabled for retry.
+[ ] Light/dark/accent updates apply to the workspace and native menus.
+[ ] Enable View / Graphics compatibility mode, restart, and repeat sign-in.
+[ ] Disable that mode and restart to restore normal graphics.
+
+VERSION 1.1.6 SIGNED RELEASE CHECK
+[ ] Installer Properties / Digital Signatures shows Cyber Matt Technologies LLC.
+[ ] Installed CMTAssetManager.exe and unins000.exe have Valid signatures and timestamps.
+[ ] Upgrade from 1.1.3 retains records, accounts, photos and settings.
+[ ] Uninstall retains the inventory data folder.
+[ ] SHA256SUMS.txt matches the final signed installer before upload.
+
+SECURITY ACCEPTANCE - VERSION 1.1.6
+[ ] Use a full inventory backup before upgrade; old application is fully closed.
+[ ] Sign in after upgrade and generate recovery code after password confirmation.
+[ ] Store that code securely, independently of inventory/backups.
+[ ] On a disposable Windows inventory, verify wrong/missing recovery code fails.
+[ ] Verify a correct code resets the password once and the old code then fails.
+[ ] Verify the old password and existing sessions no longer work after recovery.
+[ ] Generate another code after recovery; never leave the account without one.
+[ ] Confirm first-run setup shows a recovery code; no fixed default password.
+[ ] Verify standard/read-only users cannot fetch archived files by old URLs.
+[ ] Test pictures, PDFs, login transitions and both graphics modes with new Qt.
+[ ] Verify installed EXE/uninstaller signatures and final installer checksum.
+[ ] Review output/DEPENDENCY_AUDIT.json; retain it with publisher build records.
+
+[ ] First administrator can only be created from the desktop window, not an unrelated HTTP client.
+[ ] Restore clears recovery hashes; regenerate a code after restoring a backup.
+
+[ ] Review exact Python patch version and native runtime inventory in BUILD_INFO.json against vendor advisories; Python-package OSV checks do not attest these components.
